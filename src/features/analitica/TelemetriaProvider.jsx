@@ -64,6 +64,10 @@ export function TelemetriaProvider({ children }) {
                         agregados: metricas.agregados,
                         ultima: metricas.ultima,
                         ranking: [...metricas.ranking],
+                        kafka: {
+                            contadores: { ...metricas.kafka.contadores },
+                            recientes: [...metricas.kafka.recientes],
+                        },
                     },
                 });
             }

@@ -2,7 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { crearMetricas, recibir, conectarTelemetria } from "../src/features/analitica/telemetria.js";
 
-const evento = (id, incremento, productoId = 1) => ({ eventoId: "topic:0:" + id, incremento, productoId, fecha: "2026-11-27T12:00:00Z" });
+function evento(offset, incremento, productoId = 1, particion = 0) {
+    const topico = incremento === 1 ? "snkrlab-navegacion" : "snkrlab-carrito-eventos";
+    return { eventoId: `${topico}:${particion}:${offset}`, incremento, productoId, fecha: "2026-11-27T12:00:00Z" };
+}
 test("ponderaciones cuentan eventos, deduplican y mantienen ranking", () => {
     const m = crearMetricas();
     recibir(m, JSON.stringify([evento(1, 1), evento(2, 3), evento(3, -1), evento(4, 1, 2), evento(5, 1)]));
@@ -11,11 +14,49 @@ test("ponderaciones cuentan eventos, deduplican y mantienen ranking", () => {
     assert.deepEqual([...m.ranking], [[1, 2], [2, 1]]);
     assert.equal(crearMetricas().visitas, 0);
 });
+
+test("clasifica los tres tipos y conserva íntegros el tópico, la partición y el offset", () => {
+    const metricas = crearMetricas();
+    const offset = "9007199254740993";
+    const visto = evento(offset, 1, 42, 4);
+    const agregado = evento(offset, 3, 42, 4);
+    const eliminado = evento(offset, -1, 42, 5);
+    const recepcion = 123456789;
+
+    assert.equal(recibir(metricas, JSON.stringify([visto, agregado, eliminado, agregado]), recepcion), true);
+    assert.deepEqual(metricas.kafka.contadores, { "snkrlab-navegacion": 1, "snkrlab-carrito-eventos": 2 });
+    assert.deepEqual(metricas.kafka.recientes.map(({ topico, tipo, particion, offset }) =>
+        [topico, tipo, particion, offset]), [
+        ["snkrlab-carrito-eventos", "PRODUCTO_ELIMINADO_CARRITO", "5", offset],
+        ["snkrlab-carrito-eventos", "PRODUCTO_AGREGADO_CARRITO", "4", offset],
+        ["snkrlab-navegacion", "PRODUCTO_VISTO", "4", offset],
+    ]);
+    assert.equal(recibir(metricas, JSON.stringify([visto, eliminado]), recepcion + 1), false);
+    assert.equal(metricas.ultima, recepcion);
+    assert.equal(metricas.visitas, 1);
+    assert.equal(metricas.agregados, 1);
+    assert.deepEqual([...metricas.ranking], [[42, 1]]);
+});
+
 test("ignora mensajes inválidos sin contaminar las métricas", () => {
-    const m = crearMetricas();
-    for (const texto of ["{", "null", "{}", JSON.stringify([null, evento(1, 7), evento(2, 1, -2), { ...evento(3, 1), fecha: "incorrecta" }])])
-        assert.equal(recibir(m, texto), false);
-    assert.equal(m.vistos.size, 0);
+    const metricas = crearMetricas();
+    const invalido = [
+        null,
+        evento(1, 7),
+        evento(2, 1, -2),
+        { ...evento(3, 1), fecha: "incorrecta" },
+        { ...evento(4, 3), incremento: "3" },
+        { ...evento(5, 1), incremento: 3 },
+        { ...evento(6, 3), incremento: 1 },
+        { ...evento(7, 1), eventoId: "otro-topico:0:7" },
+        { ...evento(8, 1), eventoId: "snkrlab-navegacion:-1:8" },
+        { ...evento(9, 1), eventoId: "snkrlab-navegacion:0:9.5" },
+        { ...evento(10, 1), eventoId: "snkrlab-navegacion:0" },
+    ];
+    for (const texto of ["{", "null", "{}", JSON.stringify(invalido)]) {
+        assert.equal(recibir(metricas, texto), false);
+    }
+    assert.deepEqual(metricas, crearMetricas());
 });
 const flush = () => new Promise(resolve => setImmediate(resolve));
 function entorno() {

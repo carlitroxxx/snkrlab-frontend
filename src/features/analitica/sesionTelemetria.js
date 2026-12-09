@@ -1,4 +1,4 @@
-import { crearMetricas, esEventoId } from "./telemetria.js";
+import { crearMetricas, esEventoId, interpretarEvento, MAX_EVENTOS_RECIENTES } from "./telemetria.js";
 
 export const CLAVE_TELEMETRIA = "snkrlab:telemetria:v1";
 
@@ -26,6 +26,33 @@ export function descartarMedicionAjena(cuentaId) {
 const enteroNoNegativo = valor => Number.isSafeInteger(valor) && valor >= 0;
 const enteroPositivo = valor => enteroNoNegativo(valor) && valor > 0;
 
+function restaurarMetricas(guardadas) {
+    const metricas = crearMetricas();
+    metricas.visitas = guardadas.visitas;
+    metricas.agregados = guardadas.agregados;
+    metricas.ultima = guardadas.ultima;
+    metricas.ranking = new Map(guardadas.ranking);
+    metricas.vistos = new Set(guardadas.vistos);
+
+    // El registro de deduplicación de v1 también permite reconstruir los contadores Kafka.
+    const { contadores, recientes } = metricas.kafka;
+    for (const eventoId of metricas.vistos) {
+        const [topico] = eventoId.split(":", 1);
+        if (Object.hasOwn(contadores, topico)) contadores[topico]++;
+    }
+
+    if (Array.isArray(guardadas.eventosRecientes)) {
+        const ids = new Set();
+        for (const dato of guardadas.eventosRecientes.slice(0, MAX_EVENTOS_RECIENTES)) {
+            const evento = interpretarEvento(dato);
+            if (!evento || !metricas.vistos.has(evento.eventoId) || ids.has(evento.eventoId)) continue;
+            ids.add(evento.eventoId);
+            recientes.push(evento);
+        }
+    }
+    return metricas;
+}
+
 export function recuperarMedicion(cuentaId) {
     const guardada = leerGuardado();
     if (guardada?.cuentaId === cuentaId) {
@@ -41,13 +68,7 @@ export function recuperarMedicion(cuentaId) {
             return {
                 cuentaId,
                 inicio,
-                metricas: {
-                    visitas: metricas.visitas,
-                    agregados: metricas.agregados,
-                    ultima: metricas.ultima,
-                    vistos: new Set(metricas.vistos),
-                    ranking: new Map(metricas.ranking),
-                },
+                metricas: restaurarMetricas(metricas),
                 interrupciones,
             };
         }
@@ -56,12 +77,20 @@ export function recuperarMedicion(cuentaId) {
 }
 
 export function guardarMedicion({ cuentaId, inicio, metricas, interrupciones }) {
-    const { visitas, agregados, ultima, vistos, ranking } = metricas;
+    const { visitas, agregados, ultima, vistos, ranking, kafka } = metricas;
     try {
         sessionStorage.setItem(CLAVE_TELEMETRIA, JSON.stringify({
             cuentaId,
             inicio,
-            metricas: { visitas, agregados, ultima, vistos: [...vistos], ranking: [...ranking] },
+            metricas: {
+                visitas,
+                agregados,
+                ultima,
+                vistos: [...vistos],
+                ranking: [...ranking],
+                eventosRecientes: kafka.recientes.map(({ eventoId, productoId, incremento, fecha }) =>
+                    ({ eventoId, productoId, incremento, fecha })),
+            },
             interrupciones: interrupciones.map(({ fecha, estado }) => ({ fecha, estado })),
         }));
     } catch {

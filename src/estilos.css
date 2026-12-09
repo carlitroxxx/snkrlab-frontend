@@ -1245,6 +1245,93 @@ img {
 .analiticaMetricas p { color: #bbb; }
 .analitica li { margin-bottom: 8px; }
 
+.analiticaKafka {
+    margin-top: 2.5rem;
+    padding-top: 1.5rem;
+    border-top: 1px solid var(--borde);
+}
+
+.analiticaKafka > h2 { margin-bottom: .5rem; }
+.analiticaKafka p { color: var(--texto-tenue); }
+
+.analiticaTopicos {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+    gap: 1rem;
+}
+
+.analiticaTopico {
+    padding: 1rem;
+    background: var(--bg-tarjeta);
+    border: 1px solid var(--borde);
+    border-radius: 8px;
+}
+
+.analiticaTopico h3 {
+    font: 600 1rem var(--fuente-base);
+    letter-spacing: normal;
+    text-transform: none;
+    overflow-wrap: anywhere;
+}
+
+.analiticaTopico p { margin: .5rem 0 0; }
+
+.analiticaTopicoResumen {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: .5rem 1rem;
+}
+
+.analiticaTopicoResumen strong {
+    font-size: 1.6rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--naranjo);
+}
+
+.analiticaEventosBarra {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    justify-content: space-between;
+    gap: .75rem 1rem;
+    margin: 1.5rem 0 .75rem;
+}
+
+.analiticaEventosBarra label {
+    display: grid;
+    gap: .35rem;
+    max-width: 100%;
+}
+
+.analiticaEventosBarra select {
+    min-width: 0;
+    padding: .6rem;
+    background: var(--bg-tarjeta);
+    color: var(--texto);
+    color-scheme: dark;
+    border: 1px solid var(--borde);
+    border-radius: 4px;
+    font: inherit;
+}
+
+.analiticaEventosBarra select:focus-visible,
+.analiticaKafka .reportesTablaContenedor:focus-visible {
+    outline: 2px solid var(--naranjo);
+    outline-offset: 2px;
+}
+
+.analiticaEventosTabla {
+    min-width: 48rem;
+    font-size: .9rem;
+}
+
+.analiticaEventosTabla td:nth-child(n+2):nth-child(-n+4) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
 /* Fase 20: navegación y tarjetas uniformes, sin modificar los flujos. */
 .navbarAdmin { display: flex; flex-wrap: wrap; gap: .25rem; min-width: 0; }
 .productosAdminAcciones { display: flex; flex-wrap: wrap; gap: .75rem; margin: 1.5rem 0; }

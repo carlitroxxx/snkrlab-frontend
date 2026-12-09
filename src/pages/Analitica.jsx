@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Layout } from "../components/Layout";
 import { listarProductos } from "../features/productos/productosApi";
 import { useTelemetria } from "../features/analitica/TelemetriaContext";
+import { TopicosKafka } from "../features/analitica/TopicosKafka";
 import { Boton } from "../components/Boton";
 
 const fecha = valor => valor ? new Date(valor).toLocaleString("es-CL") : "Sin eventos";
@@ -25,6 +26,7 @@ function Dashboard({ metricas, inicio, estado, interrupciones }) {
         return () => { activo = false; };
     }, [intentoCatalogo]);
     const ranking = [...metricas.ranking].sort((a, b) => b[1] - a[1] || a[0] - b[0]);
+    const nombreProducto = id => catalogo.find(p => p.id === id)?.nombre || `Producto #${id}`;
     return <Layout><section className="analitica">
         <header><p className="analiticaEtiqueta">ADMINISTRACIÓN · EN TIEMPO REAL</p><h1>Analítica de navegación</h1>
             <p role="status"><span className={estado === "Conectada" ? "analiticaActivo" : ""}>●</span> {estado}</p></header>
@@ -42,7 +44,8 @@ function Dashboard({ metricas, inicio, estado, interrupciones }) {
             <div className="reportesTablaContenedor"><table className="reportesTabla">
                 <thead><tr><th scope="col">Posición</th><th scope="col">Producto</th><th scope="col">Visitas</th></tr></thead>
                 <tbody>{ranking.map(([id, visitas], indice) => <tr key={id}><td>{indice + 1}</td>
-                    <td>{catalogo.find(p => p.id === id)?.nombre || `Producto #${id}`}</td><td>{visitas}</td></tr>)}</tbody>
+                    <td>{nombreProducto(id)}</td><td>{visitas}</td></tr>)}</tbody>
             </table></div>}
+        <TopicosKafka {...metricas.kafka} nombreProducto={nombreProducto} />
     </section></Layout>;
 }

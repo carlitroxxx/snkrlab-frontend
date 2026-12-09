@@ -1,28 +1,69 @@
+export const TOPICOS_KAFKA = new Map([
+    ["snkrlab-navegacion", {
+        productor: "snkrlab-ms-productos",
+        tipos: { 1: "PRODUCTO_VISTO" },
+    }],
+    ["snkrlab-carrito-eventos", {
+        productor: "snkrlab-ms-carrito",
+        tipos: { 3: "PRODUCTO_AGREGADO_CARRITO", "-1": "PRODUCTO_ELIMINADO_CARRITO" },
+    }],
+]);
+
+export const MAX_EVENTOS_RECIENTES = 50;
+
 export function crearMetricas() {
-    return { vistos: new Set(), visitas: 0, agregados: 0, ranking: new Map(), ultima: null };
+    return {
+        vistos: new Set(),
+        visitas: 0,
+        agregados: 0,
+        ranking: new Map(),
+        ultima: null,
+        kafka: {
+            contadores: Object.fromEntries(Array.from(TOPICOS_KAFKA.keys(), topico => [topico, 0])),
+            recientes: [],
+        },
+    };
 }
 
 export function esEventoId(valor) {
     return typeof valor === "string" && /^[\w.-]+:\d+:\d+$/.test(valor);
 }
 
+export function interpretarEvento(evento) {
+    if (!evento || !esEventoId(evento.eventoId)) return null;
+    const { eventoId, productoId, incremento, fecha } = evento;
+    if (!Number.isSafeInteger(productoId) || productoId <= 0
+        || !Number.isInteger(incremento) || typeof fecha !== "string") return null;
+
+    const [topico, particion, offset] = eventoId.split(":");
+    const tipo = TOPICOS_KAFKA.get(topico)?.tipos[incremento];
+    const instante = Date.parse(fecha);
+    if (!tipo || !Number.isFinite(instante)) return null;
+
+    // Las coordenadas se conservan como texto para mostrar offsets de 64 bits sin redondearlos.
+    return { eventoId, topico, particion, offset, tipo, productoId, incremento, fecha: new Date(instante).toISOString() };
+}
+
 export function recibir(metricas, texto, ahora = Date.now()) {
     let eventos;
     try { eventos = JSON.parse(texto); } catch { return false; }
     if (!Array.isArray(eventos)) return false;
+    const { contadores, recientes } = metricas.kafka;
     let cambio = false;
-    for (const e of eventos) {
-        if (!e || !esEventoId(e.eventoId)
-            || !Number.isSafeInteger(e.productoId) || e.productoId <= 0
-            || ![1, 3, -1].includes(e.incremento)
-            || typeof e.fecha !== "string" || !Number.isFinite(Date.parse(e.fecha))
-            || metricas.vistos.has(e.eventoId)) continue;
-        metricas.vistos.add(e.eventoId);
-        if (e.incremento === 1) {
+    for (const dato of eventos) {
+        const evento = interpretarEvento(dato);
+        if (!evento || metricas.vistos.has(evento.eventoId)) continue;
+
+        const { eventoId, topico, productoId, incremento } = evento;
+        metricas.vistos.add(eventoId);
+        if (incremento === 1) {
             metricas.visitas++;
-            metricas.ranking.set(e.productoId, (metricas.ranking.get(e.productoId) || 0) + 1);
+            metricas.ranking.set(productoId, (metricas.ranking.get(productoId) || 0) + 1);
         }
-        if (e.incremento === 3) metricas.agregados++;
+        if (incremento === 3) metricas.agregados++;
+        contadores[topico]++;
+        recientes.unshift(evento);
+        if (recientes.length > MAX_EVENTOS_RECIENTES) recientes.pop();
         metricas.ultima = ahora;
         cambio = true;
     }
