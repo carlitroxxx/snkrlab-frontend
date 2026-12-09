@@ -26,18 +26,25 @@ el socket y cancelan los temporizadores, incluso con adquisición de token pendi
 Interpretación confirmada en NavegacionConsumer de recomendaciones:
 1 = visita; 3 = un evento de agregado (no tres unidades); -1 = eliminación,
 sin restar visitas ni agregados. Array de eventos del contrato de la guía 14.
-Deduplicación por eventoId en memoria durante toda la sesión del dashboard.
+Deduplicación por eventoId durante la sesión administrativa de la pestaña.
 No se recupera historial; los eventos tardíos se cuentan cuando son recibidos,
 independientemente de su fecha de origen. No representa visitantes únicos,
 ventas ni todas las visitas del sitio: el consumidor descarta usuarios anónimos.
 Ranking por visitas; nombres desde listarProductos, ID como alternativa si falta.
 
-El período comienza al abrir el dashboard. Recargar, salir de la ruta o cambiar
-cuenta inicia otro período; reconectar conserva contadores. Se muestran estado,
-última recepción e incidencias: los huecos de conexión no se recuperan.
-La deduplicación conserva IDs en memoria: esta vista está destinada a sesiones
-de observación acotadas, no a almacenar históricos indefinidamente.
+El período comienza al verificar el rol Administrador de la cuenta Microsoft.
+TelemetriaProvider mantiene la conexión por encima de las rutas, aunque Analítica
+no esté abierta. En sessionStorage se guardan la cuenta, la hora de inicio,
+los contadores, el ranking, los IDs para deduplicar y hasta 30 incidencias.
+Al recargar se vuelve a verificar el rol y se restaura la medición de esa cuenta.
+Cerrar sesión o cambiar de cuenta descarta la medición anterior. Si el navegador
+impide guardar, la sesión abierta sigue contando en memoria.
 
-Validación local: npm test y npm run build. Las pruebas de socket usan dobles,
-sin conectarse a AWS. Pendiente comprobar handshake, permisos, renovación y
-recepción real con una cuenta Azure Administrador en el entorno desplegado.
+Las reconexiones conservan los contadores y pueden dejar huecos. La vista muestra
+la última recepción y el estado de la conexión para identificar esas interrupciones.
+
+`npm test` usa React StrictMode y dobles de identidad y WebSocket para probar
+la navegación, el almacenamiento y el cambio de sesión. Para una prueba de
+extremo a extremo, iniciar el frontend local con VITE_WEBSOCKET_URL de un entorno
+ya habilitado y generar eventos de navegación con una cuenta Cliente autenticada
+mientras otra pestaña tiene una cuenta Administrador de Azure.

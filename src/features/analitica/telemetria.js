@@ -2,13 +2,17 @@ export function crearMetricas() {
     return { vistos: new Set(), visitas: 0, agregados: 0, ranking: new Map(), ultima: null };
 }
 
+export function esEventoId(valor) {
+    return typeof valor === "string" && /^[\w.-]+:\d+:\d+$/.test(valor);
+}
+
 export function recibir(metricas, texto, ahora = Date.now()) {
     let eventos;
     try { eventos = JSON.parse(texto); } catch { return false; }
     if (!Array.isArray(eventos)) return false;
     let cambio = false;
     for (const e of eventos) {
-        if (!e || typeof e.eventoId !== "string" || !/^[\w.-]+:\d+:\d+$/.test(e.eventoId)
+        if (!e || !esEventoId(e.eventoId)
             || !Number.isSafeInteger(e.productoId) || e.productoId <= 0
             || ![1, 3, -1].includes(e.incremento)
             || typeof e.fecha !== "string" || !Number.isFinite(Date.parse(e.fecha))

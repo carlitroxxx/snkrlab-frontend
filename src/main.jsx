@@ -4,6 +4,7 @@ import { BrowserRouter } from "react-router-dom";
 import { PublicClientApplication, EventType } from "@azure/msal-browser";
 import { MsalProvider } from "@azure/msal-react";
 import { msalConfig } from "./features/auth/AuthConfig";
+import { limpiarMedicion } from "./features/analitica/sesionTelemetria";
 import App from "./App.jsx";
 import "./estilos.css";
 import { AuthProvider } from "react-oidc-context";
@@ -21,8 +22,10 @@ if (accounts.length > 0) {
 }
 
 msalInstance.addEventCallback((event) => {
-    if (event.eventType === EventType.LOGIN_SUCCESS && event.payload.account) {
-        msalInstance.setActiveAccount(event.payload.account);
+    if (event.eventType === EventType.LOGIN_SUCCESS) {
+        // La redirección de un nuevo inicio de sesión se resuelve antes de montar App.
+        limpiarMedicion();
+        if (event.payload?.account) msalInstance.setActiveAccount(event.payload.account);
     }
 });
 
