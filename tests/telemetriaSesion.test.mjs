@@ -242,7 +242,7 @@ test("consulta Pago y Reportes por separado sin interrumpir el WebSocket", async
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const topicoVentas = "snkrlab-ventas-registradas";
     const pago = { fecha: "2026-12-16T12:00:00Z", resultado: "BLOQUEADO",
-        particion: 2, offset: "9007199254740993", usuario: "privado-no-renderizar" };
+        idCliente: "d2f6db111ff5", particion: 2, offset: "9007199254740993", usuario: "privado-no-renderizar" };
     const venta = { fechaProcesamiento: "2026-07-15T03:38:01Z", ordenId: "9007199254740995", total: 4500,
         topico: topicoVentas, particion: 3, offset: "9007199254740994" };
     const eventosVentas = [venta];
@@ -254,13 +254,17 @@ test("consulta Pago y Reportes por separado sin interrumpir el WebSocket", async
     assert.match(tarjetas[3].textContent, /Productor · Órdenes.*Consumidor · Reportes.*HTTP/);
 
     await e.filtrarTopico("intentos_pago");
-    assert.deepEqual(filasKafka(e.contenedor), [[fechaKafka(pago.fecha), "BLOQUEADO", "2", pago.offset]]);
+    const tablaPago = e.contenedor.querySelector(".analiticaKafka table");
+    assert.deepEqual([...tablaPago.querySelectorAll("th")].map(celda => celda.textContent),
+        ["Fecha de procesamiento", "Resultado", "ID cliente", "Partición", "Offset"]);
+    const filasPago = [[fechaKafka(pago.fecha), "BLOQUEADO", pago.idCliente, "2", pago.offset]];
+    assert.deepEqual(filasKafka(e.contenedor), filasPago);
     assert.doesNotMatch(e.contenedor.textContent, /privado-no-renderizar/);
 
     eventosVentas.unshift({ ...venta, ordenId: "14", offset: "21" });
     await act(async () => t.mock.timers.tick(1500));
     assert.deepEqual(contadoresKafka(e.contenedor), [0, 0, 1, 2]);
-    assert.equal(filasKafka(e.contenedor).length, 1);
+    assert.deepEqual(filasKafka(e.contenedor), filasPago);
 
     await e.filtrarTopico(topicoVentas);
     const tabla = e.contenedor.querySelector(".analiticaKafka table");

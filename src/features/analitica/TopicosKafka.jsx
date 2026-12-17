@@ -18,7 +18,10 @@ const COLUMNAS_WEBSOCKET = [
     ["Tipo de evento", evento => evento.tipo],
     ["Producto", (evento, nombreProducto) => nombreProducto(evento.productoId)],
 ];
-const COLUMNAS_PAGO = [["Resultado", evento => evento.resultado]];
+const COLUMNAS_PAGO = [
+    ["Resultado", evento => evento.resultado],
+    ["ID cliente", evento => evento.idCliente ?? "—"],
+];
 const COLUMNAS_VENTAS = [
     ["Orden", evento => evento.ordenId],
     ["Importe", evento => <Precio valor={evento.total} />],
