@@ -6,26 +6,11 @@ import { Layout } from "../components/Layout";
 import { Boton } from "../components/Boton";
 import { Precio } from "../components/Precio";
 import { loginRequest } from "../features/auth/AuthConfig";
+import { formatearFechaOrden, instanteUtc } from "../fechaChile";
 import {
     obtenerMisOrdenes,
     enviarComprobante,
 } from "../features/ordenes/ordenesApi";
-
-function formatearFecha(fecha) {
-    if (!fecha) return "Fecha no disponible";
-
-    const valor = new Date(fecha);
-
-    if (Number.isNaN(valor.getTime())) return "Fecha no disponible";
-
-    return valor.toLocaleString("es-CL", {
-        day: "2-digit",
-        month: "long",
-        year: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-    });
-}
 
 function TarjetaOrden({ orden, instance, account, imagenes }) {
     const [correo, setCorreo] = useState("");
@@ -34,6 +19,7 @@ function TarjetaOrden({ orden, instance, account, imagenes }) {
     const [error, setError] = useState("");
 
     const items = orden.items || [];
+    const fecha = instanteUtc(orden.fecha);
     const unidades = items.reduce(
         (total, item) => total + item.cantidad,
         0
@@ -84,9 +70,9 @@ function TarjetaOrden({ orden, instance, account, imagenes }) {
 
                     <time
                         className="ordenFecha"
-                        dateTime={orden.fecha}
+                        dateTime={fecha?.toISOString()}
                     >
-                        {formatearFecha(orden.fecha)}
+                        {formatearFechaOrden(fecha)}
                     </time>
                 </div>
 

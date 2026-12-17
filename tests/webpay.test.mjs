@@ -1,4 +1,4 @@
-﻿import test from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import { leerOperacion, validarFormularioWebpay, mensajePago, confirmarSiAprobado } from "../src/features/carrito/webpay.js";
 const checkoutId = "12345678-1234-1234-1234-123456789012";
@@ -82,14 +82,4 @@ test("recompra no libera inciertos, aprobados, otra cuenta o fallo de red", asyn
         await assert.rejects(liberarRechazado({checkoutId},async()=>({checkoutId,estado}),storage,"cuenta"));
     }
     await assert.rejects(liberarRechazado({checkoutId},async()=>{throw Error("red");},storage,"cuenta"));
-});
-
-test("nueva simulación usa tarjeta y resultado válidos tras Webpay", async () => {
-    const { seleccionSimulada, advertirTarjetaPendiente } = await import("../src/features/carrito/webpay.js");
-    assert.deepEqual(seleccionSimulada(null,"WEBPAY"),{tarjeta:"SIM_TARJETA_01",referencia:"SIM_APROBADA_01"});
-    assert.equal(seleccionSimulada("SIM_TARJETA_03","SIM_RECHAZADA_01").tarjeta,"SIM_TARJETA_03");
-    assert.equal(advertirTarjetaPendiente({modalidad:"WEBPAY",estado:"RECHAZADO"}),false);
-    assert.equal(advertirTarjetaPendiente({modalidad:"SIMULADO",estado:"RECHAZADO",resultadoPago:"ANULADO"}),false);
-    assert.equal(advertirTarjetaPendiente({modalidad:"SIMULADO",estado:"PAGO_INCIERTO"}),true);
-    assert.equal(advertirTarjetaPendiente({modalidad:"SIMULADO",estado:"PAGO_INCIERTO",tarjetaId:"SIM_TARJETA_01"}),false);
 });

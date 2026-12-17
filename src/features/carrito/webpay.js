@@ -35,11 +35,12 @@ export function enviarFormularioWebpay(url, token) {
 }
 
 export function mensajePago(checkout) {
+    if (checkout.resultadoPago === "SIMULACION_RETIRADA") return "La operación anterior terminó sin iniciar un pago. Puedes realizar una nueva compra con Webpay Plus.";
     if (checkout.resultadoPago === "PRODUCTO_INACTIVO") return "Hay productos que ya no están disponibles. Retíralos del carrito para continuar.";
     if (checkout.estado === "CONFIRMADO") return "Compra confirmada.";
     if (checkout.estado === "PAGO_APROBADO") return "Pago aprobado. Falta confirmar la compra; retoma esta operación.";
     if (checkout.resultadoPago === "ANULADO") return "Pago anulado. Tu carrito se conserva.";
-    if (checkout.resultadoPago === "BLOQUEADO_FRAUDE") return "Pago bloqueado por el control antifraude. Tu carrito se conserva.";
+    if (checkout.resultadoPago === "BLOQUEADO_FRAUDE") return "La protección antifraude bloqueó la operación anterior. Tu carrito se conserva.";
     if (checkout.estado === "RECHAZADO") return "Pago rechazado. Tu carrito se conserva.";
     if (checkout.resultadoPago === "PENDIENTE") return "Pago pendiente en Webpay. Consulta nuevamente el resultado antes de iniciar otra compra.";
     return "El resultado del pago aún no está confirmado. Conservamos la compra para recuperarla; no realices otro pago.";
@@ -60,19 +61,61 @@ export async function recuperarCompraConfirmada(checkout, cargarCarrito, storage
 export async function liberarRechazado(actual, consultar, storage, clave) {
     const confirmado = await consultar();
     if (confirmado?.checkoutId !== actual.checkoutId || confirmado.estado !== "RECHAZADO" ||
-        !["RECHAZADO", "ANULADO", "BLOQUEADO_FRAUDE", "PRODUCTO_INACTIVO"].includes(confirmado.resultadoPago))
+        !["RECHAZADO", "ANULADO", "BLOQUEADO_FRAUDE", "PRODUCTO_INACTIVO", "SIMULACION_RETIRADA"].includes(confirmado.resultadoPago))
         throw new Error("La compra anterior no tiene un rechazo o anulación definitivo.");
     if (leerOperacion(storage.getItem(clave))?.checkoutId !== actual.checkoutId)
         throw new Error("La compra activa cambió. Recupera el carrito.");
     storage.removeItem(clave);
 }
-export function seleccionSimulada(tarjeta, referencia) {
-    return {
-        tarjeta: ["SIM_TARJETA_01", "SIM_TARJETA_02", "SIM_TARJETA_03"].includes(tarjeta) ? tarjeta : "SIM_TARJETA_01",
-        referencia: ["SIM_APROBADA_01", "SIM_RECHAZADA_01"].includes(referencia) ? referencia : "SIM_APROBADA_01",
-    };
+
+export async function recuperarReferencia(actual, consultar, pendientes, storage, clave) {
+    try {
+        const checkout = await consultar(actual.checkoutId);
+        if (checkout?.checkoutId !== actual.checkoutId) throw new Error("Checkout incompatible.");
+        return checkout;
+    }
+    catch (error) {
+        if (error.status !== 404) throw error;
+        const otras = await pendientes();
+        if (!Array.isArray(otras)) throw new Error("No se pudieron verificar las compras pendientes.");
+        if (leerOperacion(storage.getItem(clave))?.checkoutId !== actual.checkoutId)
+            throw new Error("La compra activa cambió. Recarga el carrito.");
+        if (otras.length > 1) throw new Error("Hay varias compras pendientes. No se iniciará otro pago.");
+        if (otras.length === 0) { storage.removeItem(clave); return null; }
+        const c = otras[0];
+        if (!["INICIADO", "ORDEN_PENDIENTE", "PAGO_INCIERTO", "PAGO_APROBADO"].includes(c?.estado))
+            throw new Error("Compra pendiente incompatible.");
+        const nueva = operacionDelCheckout(c);
+        storage.setItem(clave, JSON.stringify(nueva));
+        return c;
+    }
 }
-export function advertirTarjetaPendiente(operacion) {
-    return operacion?.modalidad === "SIMULADO" && !operacion.tarjetaId &&
-        !["RECHAZADO", "CONFIRMADO"].includes(operacion.estado);
+
+export function operacionDelCheckout(checkout) {
+    return leerOperacion(JSON.stringify({ ...checkout,
+        modalidad: checkout.referenciaPago && checkout.referenciaPago !== "WEBPAY" ? "SIMULADO" : "WEBPAY",
+        enviadoWebpay: Boolean(checkout.intentoId) }));
+}
+
+export function esPagoPendiente(compra) {
+    return ["PAGO_INCIERTO", "PAGO_APROBADO"].includes(compra?.estado) ||
+        (["INICIADO", "ORDEN_PENDIENTE"].includes(compra?.estado) &&
+            Boolean(compra.intentoId || compra.enviadoWebpay));
+}
+
+export async function seleccionarCompra(actual, consultar, pendientes, storage, clave) {
+    const lista = await pendientes();
+    if (!Array.isArray(lista)) throw new Error("No se pudieron verificar las compras pendientes.");
+    const pagos = lista.filter(esPagoPendiente);
+    if (pagos.length > 1)
+        throw new Error("Hay varias compras con pagos sin resolver. No se iniciará otro pago.");
+    const elegido = pagos[0] ?? (!actual ? lista[0] : null);
+    if (elegido) {
+        const vigente = leerOperacion(storage.getItem(clave))?.checkoutId;
+        if (vigente !== actual?.checkoutId && vigente !== elegido.checkoutId)
+            throw new Error("La compra activa cambió. Recarga el carrito.");
+        storage.setItem(clave, JSON.stringify(operacionDelCheckout(elegido)));
+        return elegido;
+    }
+    return actual ? recuperarReferencia(actual, consultar, async () => lista, storage, clave) : null;
 }

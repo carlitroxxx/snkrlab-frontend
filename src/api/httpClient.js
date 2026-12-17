@@ -103,4 +103,5 @@ export const API = {
     carrito: import.meta.env.VITE_API_CARRITO_URL,
     ordenes: import.meta.env.VITE_API_ORDENES_URL,
     reportes: import.meta.env.VITE_API_REPORTES_URL,
+    pago: import.meta.env.VITE_API_PAGO_URL,
 };

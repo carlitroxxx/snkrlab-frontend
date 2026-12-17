@@ -4,21 +4,12 @@ import { Layout } from "../components/Layout";
 import { Boton } from "../components/Boton";
 import { obtenerReportes } from "../features/reportes/reportesApi";
 import { ExportarReportes } from "../features/reportes/ExportarReportes";
+import { formatearFechaReporte as fechaTexto } from "../fechaChile";
 
 const moneda = new Intl.NumberFormat("es-CL", {
     style: "currency",
     currency: "CLP",
 });
-
-function fechaTexto(valor) {
-    if (!valor) return "—";
-
-    // Conserva la fecha del backend sin convertirla a otra zona horaria.
-    const [fecha, hora] = valor.split("T");
-    const [anio, mes, dia] = fecha.split("-");
-
-    return `${dia}/${mes}/${anio}${hora ? ` ${hora.slice(0, 5)}` : ""}`;
-}
 
 function Tabla({ columnas, filas }) {
     return (

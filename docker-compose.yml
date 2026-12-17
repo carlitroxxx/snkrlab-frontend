@@ -1,6 +1,9 @@
 services:
   frontend:
-    build: .
+    build:
+      context: .
+      args:
+        - VITE_API_PAGO_URL
     container_name: snkrlab-frontend
     restart: unless-stopped
     ports:

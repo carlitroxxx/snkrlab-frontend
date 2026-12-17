@@ -44,6 +44,7 @@ before(async () => {
             "import.meta.env.VITE_WEBSOCKET_URL": JSON.stringify("wss://telemetria.example.test"),
             "import.meta.env.VITE_API_AUTH_URL": JSON.stringify("https://api.example.test/auth"),
             "import.meta.env.VITE_API_PRODUCTOS_URL": JSON.stringify("https://api.example.test/productos"),
+            "import.meta.env.VITE_API_PAGO_URL": JSON.stringify("https://api.example.test/pago"),
             "import.meta.env.VITE_API_REPORTES_URL": JSON.stringify("https://api.example.test/reportes"),
             "import.meta.env.VITE_API_RECOMENDACIONES_URL": JSON.stringify("https://api.example.test/recomendaciones"),
         },
@@ -69,7 +70,7 @@ function evento(offset, incremento, productoId = 42, particion = 0) {
     return { eventoId: `${topico}:${particion}:${offset}`, incremento, productoId, fecha: "2026-11-27T12:00:00Z" };
 }
 
-function entorno(t, { esperarPerfil, Contenido = App, catalogo = [] } = {}) {
+function entorno(t, { esperarPerfil, Contenido = App, catalogo = [], eventosPago = [] } = {}) {
     sessionStorage.clear();
     const contenedor = document.body.appendChild(document.createElement("div"));
     const sockets = [], conexionesPedidas = [];
@@ -102,6 +103,7 @@ function entorno(t, { esperarPerfil, Contenido = App, catalogo = [] } = {}) {
     globalThis.WebSocket = SocketDePrueba;
     t.mock.method(globalThis, "fetch", async (url, opciones) => {
         const { pathname } = new URL(url);
+        if (pathname === "/pago/webpay/antifraude/eventos") return Response.json(eventosPago);
         if (pathname === "/auth/perfil") {
             await esperarPerfil;
             const esCliente = opciones.headers.Authorization.endsWith(":" + cliente.homeAccountId);
@@ -226,6 +228,18 @@ test("recibe eventos Kafka en otras rutas y conserva las métricas al volver a A
     assert.deepEqual(indicadores(e.contenedor), ["3", "1"]);
     assert.deepEqual(contadoresKafka(e.contenedor), [3, 2]);
     assert.equal(filasKafka(e.contenedor).length, 5);
+});
+
+test("intentos_pago se consulta por HTTP y conserva el WebSocket para navegación", async t => {
+    const e = entorno(t, { eventosPago: [{ fecha: "2026-12-16T12:00:00Z", resultado: "BLOQUEADO",
+        particion: 2, offset: "9007199254740993", usuario: "privado-no-renderizar" }] });
+    await e.montar("/analitica", administrador);
+    await e.filtrarTopico("intentos_pago");
+    const tabla = e.contenedor.querySelector('[aria-label="Intentos de pago por consulta periódica"]');
+    assert.match(tabla.textContent, /BLOQUEADO.*9007199254740993/);
+    assert.doesNotMatch(tabla.textContent, /privado-no-renderizar/);
+    assert.equal(e.sockets.length, 1);
+    assert.deepEqual(contadoresKafka(e.contenedor), [0, 0]);
 });
 
 test("distingue los tópicos configurados y filtra la tabla mientras llegan nuevos eventos", async t => {

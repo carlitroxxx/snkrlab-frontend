@@ -1,19 +1,22 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { useSesion } from "../features/auth/useSesion";
 import { Link, useNavigate } from "react-router-dom";
 import {
     obtenerMiCarrito,
     actualizarCantidad,
     eliminarItem,
-    iniciarCheckout, pagarCheckout, confirmarCheckout, iniciarWebpay, sincronizarWebpay, consultarCheckout,
+    iniciarCheckout, recuperarPagoHistorico, confirmarCheckout, iniciarWebpay, sincronizarWebpay, consultarCheckout,
 } from "../features/carrito/carritoApi";
 import { Layout } from "../components/Layout";
 import { Precio } from "../components/Precio";
 import { Boton } from "../components/Boton";
 import { loginRequest } from "../features/auth/AuthConfig";
-import { leerOperacion, enviarFormularioWebpay, validarFormularioWebpay, mensajePago, confirmarSiAprobado, recuperarCompraConfirmada, liberarRechazado, seleccionSimulada } from "../features/carrito/webpay";
+import { leerOperacion, enviarFormularioWebpay, validarFormularioWebpay, mensajePago, confirmarSiAprobado, recuperarCompraConfirmada, liberarRechazado } from "../features/carrito/webpay";
 import { enviarComprobante } from "../features/ordenes/ordenesApi";
 import { ImagenCatalogo, useImagenesCatalogo } from "../features/productos/ImagenCatalogo";
+import { consultarPendientes } from "../features/carrito/carritoApi";
+import { seleccionarCompra, operacionDelCheckout, esPagoPendiente } from "../features/carrito/webpay";
+import { useValidacionPago } from "../features/carrito/useValidacionPago";
 
 export function Carrito({ resultadoWebpay = false }) {
     const { cuenta, cargandoSesion } = useSesion();
@@ -42,16 +45,23 @@ function CarritoUsuario({ resultadoWebpay }) {
         catch { return { datos: null, error: "No se pudo recuperar el checkout guardado. No se iniciará otra compra." }; }
     });
     const [operacion, setOperacion] = useState(inicial.datos);
-    const [modalidad, setModalidad] = useState(inicial.datos?.modalidad || "WEBPAY");
+    const [error, setError] = useState(null);
+    const [consultaPendientes, setConsultaPendientes] = useState(0);
+    const [verificacion, setVerificacion] = useState(() => inicial.error
+        ? { estado: "ERROR", mensaje: inicial.error } : { estado: "CONSULTANDO" });
+    const { estado: validacion, bloqueo, comprobarBloqueo, validar, limpiar } = useValidacionPago(instance, accounts[0],
+        (permiso, sigueVigente) => manejarCheckout(permiso, sigueVigente), () => revisarPendientes());
+    const revisarPendientes = useCallback(() => {
+        limpiar();
+        setError(null);
+        setVerificacion({ estado: "CONSULTANDO" });
+        setConsultaPendientes(valor => valor + 1);
+    }, [limpiar]);
     const retornoProcesado = useRef(false);
-    const [referencia, setReferencia] = useState(inicial.datos?.referenciaPago || "SIM_APROBADA_01");
-    const [tarjeta, setTarjeta] = useState(inicial.datos ? inicial.datos.tarjetaId ?? "" : "SIM_TARJETA_01");
-    const [puedeElegirTarjeta, setPuedeElegirTarjeta] = useState(false);
     const [persistenciaLista, setPersistenciaLista] = useState(!inicial.error);
 
     const [items, setItems] = useState([]);
     const [cargando, setCargando] = useState(true);
-    const [error, setError] = useState(inicial.error);
     const [confirmando, setConfirmando] = useState(false);
     const [resultadoCompra, setResultadoCompra] = useState(null);
     const [correo, setCorreo] = useState("");
@@ -76,26 +86,42 @@ function CarritoUsuario({ resultadoWebpay }) {
         let activo = true;
         if (isAuthenticated) {
             (async () => {
-                if (!resultadoWebpay && inicial.datos) {
-                    const checkout = await consultarCheckout(instance, accounts[0], inicial.datos.checkoutId);
-                    if (checkout?.checkoutId !== inicial.datos.checkoutId) throw new Error("Checkout incompatible.");
-                    const recuperada = await recuperarCompraConfirmada(checkout,
-                        () => obtenerMiCarrito(instance, accounts[0]), localStorage, claveCheckout);
-                    if (recuperada) {
-                        if (activo && recuperada.liberado) setOperacion(null);
-                        return recuperada.items;
+                if (!resultadoWebpay || consultaPendientes > 0) {
+                    try {
+                        const checkout = await seleccionarCompra(leerOperacion(localStorage.getItem(claveCheckout)),
+                            id => consultarCheckout(instance, accounts[0], id),
+                            () => consultarPendientes(instance, accounts[0]), localStorage, claveCheckout);
+                        if (!activo) return;
+                        setOperacion(leerOperacion(localStorage.getItem(claveCheckout)));
+                        setPersistenciaLista(true);
+                        setVerificacion({ estado: "LISTA" });
+                        const recuperada = await recuperarCompraConfirmada(checkout,
+                            () => obtenerMiCarrito(instance, accounts[0]), localStorage, claveCheckout);
+                        if (recuperada) {
+                            if (activo && recuperada.liberado) setOperacion(null);
+                            return recuperada.items;
+                        }
+                    } catch (err) {
+                        if (activo) setVerificacion({ estado: "ERROR", mensaje: err.message });
                     }
                 }
                 return obtenerMiCarrito(instance, accounts[0]);
             })()
                 .then(data => { if (activo) setItems(data || []); })
-                .catch(err => { if (activo) setError(err.message); })
+                .catch(async err => {
+                    if (activo) setError(err.message);
+                    try {
+                        const data = await obtenerMiCarrito(instance, accounts[0]);
+                        if (activo) setItems(data || []);
+                    } catch { /* Conservar el mensaje de recuperación. */ }
+                })
                 .finally(() => { if (activo) setCargando(false); });
         }
         return () => { activo = false; };
-    }, [isAuthenticated, instance, accounts, resultadoWebpay, inicial, claveCheckout]);
+    }, [isAuthenticated, instance, accounts, resultadoWebpay, consultaPendientes, claveCheckout]);
     const editarCarrito = async (editar) => {
-        if (ocupado.current || !persistenciaLista) return;
+        if (ocupado.current || !persistenciaLista || verificacion.estado !== "LISTA") return;
+        limpiar();
         ocupado.current = true;
         setConfirmando(true);
         try {
@@ -122,65 +148,72 @@ function CarritoUsuario({ resultadoWebpay }) {
         editarCarrito(() => eliminarItem(instance, accounts[0], itemId));
     useEffect(() => {
         const actualizar = (event) => {
-            if (event.key !== claveCheckout) return;
-            try {
-                const datos = leerOperacion(event.newValue);
-                setOperacion(datos);
-                if (datos) {
-                    setModalidad(datos.modalidad);
-                    setTarjeta(datos.tarjetaId ?? "");
-                    setReferencia(datos.referenciaPago);
-                }
-                setPersistenciaLista(true);
-            } catch {
-                setPersistenciaLista(false);
-                setError("No se pudo recuperar la compra actualizada en otra pestaña.");
-            }
+            if (event.key === claveCheckout) revisarPendientes();
         };
         window.addEventListener("storage", actualizar);
         return () => window.removeEventListener("storage", actualizar);
-    }, [claveCheckout]);
+    }, [claveCheckout, revisarPendientes]);
     useEffect(() => {
         const restaurar = (event) => {
-            if (event.persisted) { ocupado.current = false; setConfirmando(false); }
+            if (event.persisted) {
+                ocupado.current = false;
+                setConfirmando(false);
+                revisarPendientes();
+            }
         };
         window.addEventListener("pageshow", restaurar);
         return () => window.removeEventListener("pageshow", restaurar);
-    }, []);
+    }, [revisarPendientes]);
     const guardarOperacion = (datos) => {
         localStorage.setItem(claveCheckout, JSON.stringify(datos));
         if (vigente.current) setOperacion(datos);
-                setModalidad(datos.modalidad);
     };
 
-    const manejarCheckout = async (reabrir = false) => {
-        if (ocupado.current || !persistenciaLista || !accounts[0]) return;
+    const manejarCheckout = async (permiso = null, sigueVigente = () => true) => {
+        if (ocupado.current || !persistenciaLista || !accounts[0] || !sigueVigente()) return;
         ocupado.current = true;
         setConfirmando(true);
         setError(null);
         let redirigiendo = false;
+        let comprobada = false;
         let actual = operacion;
         try {
             actual = leerOperacion(localStorage.getItem(claveCheckout));
-            if (actual?.estado === "RECHAZADO" && reabrir === true) {
+            const anterior = actual?.checkoutId;
+            let existente = await seleccionarCompra(actual, id => consultarCheckout(instance, accounts[0], id),
+                () => consultarPendientes(instance, accounts[0]), localStorage, claveCheckout);
+            if (!vigente.current || !sigueVigente()) return;
+            actual = leerOperacion(localStorage.getItem(claveCheckout));
+            setOperacion(actual);
+            comprobada = true;
+            if (resultadoWebpay) setVerificacion({ estado: "LISTA" });
+            if (resultadoWebpay && actual && actual.checkoutId !== anterior)
+                throw new Error("El retorno corresponde a otra compra. Revisa la compra pendiente desde el carrito.");
+            if (actual?.estado === "RECHAZADO" && permiso) {
                 await liberarRechazado(actual, () => consultarCheckout(instance, accounts[0], actual.checkoutId),
                     localStorage, claveCheckout);
+                if (!vigente.current || !sigueVigente()) return;
                 actual = null;
+                existente = null;
                 setOperacion(null);
             }
             // Persistir antes de enviar: un fallo de red nunca genera otro UUID.
-            if (!actual && resultadoWebpay && reabrir !== true) throw new Error("No hay una compra guardada para esta cuenta. Revisa Mis órdenes o vuelve con la cuenta que inició el pago.");
+            if (!actual && resultadoWebpay && !permiso) throw new Error("No hay una compra guardada para esta cuenta. Revisa Mis órdenes o vuelve con la cuenta que inició el pago.");
+            const recuperar = actual?.modalidad === "SIMULADO" ||
+                esPagoPendiente(existente) || existente?.estado === "CONFIRMADO" ||
+                (existente?.estado === "RECHAZADO" && Boolean(existente.intentoId));
+            if (!recuperar && !permiso) throw new Error("Valida la compra antes de continuar a Transbank.");
             if (!actual) {
                 actual = {
                     checkoutId: crypto.randomUUID(),
-                    modalidad,
-                    referenciaPago: modalidad === "WEBPAY" ? "WEBPAY" : seleccionSimulada(tarjeta, referencia).referencia,
-                    tarjetaId: modalidad === "WEBPAY" ? null : seleccionSimulada(tarjeta, referencia).tarjeta,
+                    modalidad: "WEBPAY",
+                    referenciaPago: "WEBPAY",
+                    tarjetaId: null,
                     estado: "INICIADO",
                 };
                 guardarOperacion(actual);
             }
-            if (resultadoWebpay && reabrir !== true && actual.modalidad !== "WEBPAY") throw new Error("La compra guardada es simulada. Retómala desde el carrito.");
+            if (resultadoWebpay && !permiso && actual.modalidad !== "WEBPAY") throw new Error("La compra guardada es simulada. Retómala desde el carrito.");
             const aceptar = (respuesta) => {
                 if (!respuesta || respuesta.checkoutId !== actual.checkoutId
                     || !["INICIADO", "ORDEN_PENDIENTE", "PAGO_INCIERTO",
@@ -195,19 +228,27 @@ function CarritoUsuario({ resultadoWebpay }) {
                 guardarOperacion(actual);
                 return respuesta;
             };
-            let checkout = aceptar(await iniciarCheckout(instance, accounts[0], actual.checkoutId));
-            if (!vigente.current) return;
+            const respuestaInicial = actual.modalidad === "WEBPAY"
+                ? (recuperar ? existente : await iniciarCheckout(instance, accounts[0], actual.checkoutId, permiso))
+                : await recuperarPagoHistorico(instance, accounts[0], actual.checkoutId);
+            if (respuestaInicial?.checkoutId !== actual.checkoutId &&
+                ["PAGO_INCIERTO", "PAGO_APROBADO"].includes(respuestaInicial?.estado)) {
+                guardarOperacion(operacionDelCheckout(respuestaInicial));
+                actual = leerOperacion(localStorage.getItem(claveCheckout));
+            }
+            let checkout = aceptar(respuestaInicial);
+            if (!vigente.current || !sigueVigente()) return;
             if (actual.modalidad === "WEBPAY") {
                 if (["ORDEN_PENDIENTE", "PAGO_INCIERTO"].includes(checkout.estado)) {
                     let respuesta;
-                    if (reabrir !== true && (actual.enviadoWebpay || (resultadoWebpay && checkout.intentoId))) {
+                    if (checkout.intentoId || actual.enviadoWebpay || checkout.estado === "PAGO_INCIERTO") {
                         respuesta = await sincronizarWebpay(instance, accounts[0], actual.checkoutId);
                     } else {
-                        respuesta = await iniciarWebpay(instance, accounts[0], actual.checkoutId);
+                        respuesta = await iniciarWebpay(instance, accounts[0], actual.checkoutId, permiso);
                     }
-                    if (!vigente.current) return;
+                    if (!vigente.current || !sigueVigente()) return;
                     checkout = aceptar(respuesta?.checkout);
-                    if (respuesta.token && respuesta.url && checkout.estado === "PAGO_INCIERTO") {
+                    if (!recuperar && permiso && respuesta.token && respuesta.url && checkout.estado === "PAGO_INCIERTO") {
                         validarFormularioWebpay(respuesta.url, respuesta.token);
                         guardarOperacion({ ...actual, enviadoWebpay: true });
                         enviarFormularioWebpay(respuesta.url, respuesta.token);
@@ -215,15 +256,6 @@ function CarritoUsuario({ resultadoWebpay }) {
                         return;
                     }
                 }
-            } else if (["ORDEN_PENDIENTE", "PAGO_INCIERTO"].includes(checkout.estado)) {
-                if (!actual.tarjetaId && !checkout.intentoId) {
-                    setPuedeElegirTarjeta(true);
-                    throw new Error("Selecciona una tarjeta simulada para continuar con esta compra.");
-                }
-                setPuedeElegirTarjeta(false);
-                guardarOperacion({ ...actual, estado: "PAGO_INCIERTO" });
-                checkout = aceptar(await pagarCheckout(instance, accounts[0],
-                    actual.checkoutId, actual.referenciaPago, actual.tarjetaId));
             }
             if (!vigente.current) return;
             checkout = aceptar(await confirmarSiAprobado(checkout,
@@ -248,23 +280,29 @@ function CarritoUsuario({ resultadoWebpay }) {
                 total: checkout.importePago,
             });
         } catch (err) {
-            if (vigente.current) setError(err.message + " La operación se conserva para reintentar.");
+            let mensaje = err.message;
+            if (err.status === 412) {
+                limpiar();
+                mensaje = "La autorización ya no está vigente. Pulsa Comprar con Webpay para validar de nuevo.";
+            }
+            if (err.status === 409) {
+                try {
+                    const guardada = leerOperacion(localStorage.getItem(claveCheckout));
+                    const pendiente = await seleccionarCompra(guardada,
+                        id => consultarCheckout(instance, accounts[0], id),
+                        () => consultarPendientes(instance, accounts[0]), localStorage, claveCheckout);
+                    if (vigente.current) setOperacion(leerOperacion(localStorage.getItem(claveCheckout)));
+                    if (esPagoPendiente(pendiente))
+                        mensaje = "Hay un pago pendiente. Retoma esa compra para consultar su estado.";
+                } catch (recuperacion) { mensaje = recuperacion.message; }
+            }
+            if (vigente.current) {
+                if (resultadoWebpay && !comprobada) setVerificacion({ estado: "ERROR", mensaje });
+                else setError(mensaje + " La operación se conserva para reintentar.");
+            }
         } finally {
             ocupado.current = redirigiendo;
             if (vigente.current && !redirigiendo) setConfirmando(false);
-        }
-    };
-
-    const seleccionarTarjeta = (valor) => {
-        if (ocupado.current || !TARJETAS.includes(valor)) return;
-        if (operacion && operacion.estado !== "RECHAZADO" && !puedeElegirTarjeta) return;
-        try {
-            if (operacion && operacion.estado !== "RECHAZADO") guardarOperacion({ ...operacion, tarjetaId: valor });
-            setTarjeta(valor);
-            setPuedeElegirTarjeta(false);
-            setError(null);
-        } catch {
-            setError("No se pudo guardar la tarjeta. No se enviará un pago nuevo.");
         }
     };
 
@@ -412,68 +450,58 @@ function CarritoUsuario({ resultadoWebpay }) {
     }
 
     const total = items.reduce((acc, item) => acc + item.precioUnitario * item.cantidad, 0);
+    const pagoPendiente = operacion && (esPagoPendiente(operacion) || operacion.estado === "CONFIRMADO"
+        || (operacion.modalidad === "SIMULADO" && operacion.estado !== "RECHAZADO"));
+    const edicionBloqueada = confirmando || verificacion.estado !== "LISTA" || !persistenciaLista ||
+        (Boolean(operacion) && operacion.estado !== "RECHAZADO");
+    const esperandoPago = ["PENDIENTE", "AUTORIZADO"].includes(validacion?.estado);
 
     return (
         <Layout>
             <h2>Carrito</h2>
 
-            {error && !(operacion && operacion.estado !== "RECHAZADO" && error === mensajePago(operacion)) && <p className="carritoError" role="alert">{error}</p>}
-            {operacion && operacion.estado !== "RECHAZADO" && (!error || error === mensajePago(operacion)) && (
+            {error && !(pagoPendiente && error === mensajePago(operacion)) && <p className="carritoError" role="alert">{error}</p>}
+            {pagoPendiente && (!error || error === mensajePago(operacion)) && (
                 <p className="carritoAvisoPendiente" role="status">
-                    Tienes un pago pendiente. Retoma la compra para consultar su estado.
+                    {mensajePago(operacion)}
                 </p>
             )}
 
-            {(items.length > 0 || operacion) && (
+            {verificacion.estado === "ERROR" && <>
+                <p className="carritoError" role="alert">{verificacion.mensaje}</p>
+                <Boton variante="linea" onClick={revisarPendientes}>Consultar compras pendientes</Boton>
+            </>}
+            {verificacion.estado === "CONSULTANDO" && !confirmando &&
+                <p role="status">Consultando compras pendientes...</p>}
+
+            {(items.length > 0 || operacion) && (confirmando || verificacion.estado === "LISTA") && (
                 <div className="carritoResumen carritoPago">
-                    <label htmlFor="modalidadPago">Medio de pago</label>
-                    <select id="modalidadPago" value={modalidad} disabled={confirmando || (Boolean(operacion) && operacion.estado !== "RECHAZADO") || !persistenciaLista}
-                        onChange={(event) => {
-                            setModalidad(event.target.value);
-                            if (event.target.value === "SIMULADO") {
-                                const nueva = seleccionSimulada(tarjeta, referencia);
-                                setTarjeta(nueva.tarjeta); setReferencia(nueva.referencia);
-                            }
-                        }}>
-                        <option value="WEBPAY">Webpay Plus</option>
-                        <option value="SIMULADO">Simulación antifraude</option>
-                    </select>
-                    {modalidad === "WEBPAY" && <p>Pago seguro mediante Transbank.</p>}
-                    {modalidad === "SIMULADO" && <>
-                    <label htmlFor="tarjetaSimulada">Tarjeta simulada</label>
-                    <select id="tarjetaSimulada" value={!operacion || operacion.estado === "RECHAZADO" ? seleccionSimulada(tarjeta, referencia).tarjeta : tarjeta}
-                        disabled={confirmando || !persistenciaLista || (Boolean(operacion) && operacion.estado !== "RECHAZADO" && !puedeElegirTarjeta)}
-                        onChange={(event) => seleccionarTarjeta(event.target.value)}>
-                        <option value="" disabled>Sin tarjeta registrada</option>
-                        {TARJETAS.map((id, index) => (
-                            <option key={id} value={id}>{["0000 0000 0000 0001 - 12/29 - 123", "0000 0000 0000 0002 - 12/29 - 456", "0000 0000 0000 0003 - 12/29 - 789"][index]}</option>
-                        ))}
-                    </select>
-                    <label htmlFor="pagoSimulado">Resultado simulado</label>
-                    <select id="pagoSimulado" value={!operacion || operacion.estado === "RECHAZADO" ? seleccionSimulada(tarjeta, referencia).referencia : referencia}
-                        disabled={confirmando || (Boolean(operacion) && operacion.estado !== "RECHAZADO") || !persistenciaLista}
-                        onChange={(event) => setReferencia(event.target.value)}>
-                        <option value="SIM_APROBADA_01">Simular pago aprobado</option>
-                        <option value="SIM_RECHAZADA_01">Simular pago rechazado</option>
-                    </select>
-                    </>}
-                    {!confirmando && operacion?.modalidad === "WEBPAY" && operacion.resultadoPago === "PENDIENTE" && (
-                        <Boton disabled={confirmando} onClick={() => manejarCheckout(true)}>Volver al formulario de Webpay</Boton>
-                    )}
-                    {confirmando ? <Boton disabled>Procesando...</Boton> : operacion?.estado === "RECHAZADO" ? (
-                        <div>
-                            {error !== mensajePago(operacion) && <p role="status">{mensajePago(operacion)}</p>}
-                            <Boton disabled={confirmando} onClick={() => manejarCheckout(true)}>
-                                Confirmar compra
-                            </Boton>
-                        </div>
-                    ) : (
-                        <Boton onClick={manejarCheckout} disabled={confirmando || !persistenciaLista}>
-                            {confirmando ? "Procesando..." :
-                                operacion?.estado === "PAGO_APROBADO"
-                                    ? "Reintentar confirmación"
-                                    : operacion ? "Retomar compra" : "Confirmar compra"}
+                    {confirmando ? <Boton disabled>Procesando...</Boton> : pagoPendiente ? (
+                        <Boton onClick={() => { limpiar(); manejarCheckout(); }} disabled={!persistenciaLista}>
+                            {operacion.estado === "PAGO_APROBADO" ? "Reintentar confirmación" : "Retomar compra"}
                         </Boton>
+                    ) : (
+                        <div>
+                            {operacion?.estado === "RECHAZADO" && error !== mensajePago(operacion) && <p role="status">{mensajePago(operacion)}</p>}
+                            {bloqueo?.estado === "BLOQUEADO" && <p><span role="status">Compra bloqueada temporalmente.</span> Quedan {bloqueo.segundosRestantes} s.</p>}
+                            {bloqueo?.estado === "CONSULTANDO" && <p role="status">Comprobando si puedes comprar...</p>}
+                            {bloqueo?.estado === "ERROR" && <>
+                                <p role="alert">No pudimos consultar el estado de la protección antifraude.</p>
+                                <Boton variante="linea" onClick={comprobarBloqueo}>Comprobar bloqueo</Boton>
+                            </>}
+                            {validacion?.estado === "NO_VIGENTE" && <p role="status">Validación finalizada. Puedes validar la compra de nuevo.</p>}
+                            {validacion?.estado === "ERROR" && <p role="alert">{validacion.mensaje}</p>}
+                            <div className="carritoAccionWebpay">
+                                <img className="carritoLogoWebpay" src="/logowebpay-plus.png" alt="Webpay Plus" width="746" height="301" />
+                                <Boton disabled={!persistenciaLista || items.length === 0 || Boolean(bloqueo)}
+                                    onClick={() => { setError(null); validar(); }}>
+                                    Comprar con Webpay
+                                </Boton>
+                            </div>
+                            {esperandoPago && <p className="carritoEsperaWebpay" role="status">
+                                <span className="carritoIndicadorEspera" aria-hidden="true" />Esperando...
+                            </p>}
+                        </div>
                     )}
                 </div>
             )}
@@ -492,12 +520,12 @@ function CarritoUsuario({ resultadoWebpay }) {
                                 </div>
 
                                 <div className="carritoItemCantidad">
-                                    <button disabled={confirmando || !persistenciaLista || (Boolean(operacion) && operacion.estado !== "RECHAZADO")} onClick={() => manejarCambioCantidad(item.id, item.cantidad - 1)}>-</button>
+                                <button disabled={edicionBloqueada} onClick={() => manejarCambioCantidad(item.id, item.cantidad - 1)}>-</button>
                                     <span>{item.cantidad}</span>
-                                    <button disabled={confirmando || !persistenciaLista || (Boolean(operacion) && operacion.estado !== "RECHAZADO")} onClick={() => manejarCambioCantidad(item.id, item.cantidad + 1)}>+</button>
+                                <button disabled={edicionBloqueada} onClick={() => manejarCambioCantidad(item.id, item.cantidad + 1)}>+</button>
                                 </div>
 
-                                <Boton disabled={confirmando || !persistenciaLista || (Boolean(operacion) && operacion.estado !== "RECHAZADO")} variante="linea" onClick={() => manejarEliminar(item.id)}>
+                                <Boton disabled={edicionBloqueada} variante="linea" onClick={() => manejarEliminar(item.id)}>
                                     Eliminar
                                 </Boton>
                             </div>
