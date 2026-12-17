@@ -1,54 +1,114 @@
 import { useEffect, useState } from "react";
-import { TOPICOS_KAFKA } from "./telemetria";
 import { API, apiFetch } from "../../api/httpClient";
+import { Precio } from "../../components/Precio";
+import { instanteUtc } from "../../fechaChile";
 import { useSesion } from "../auth/useSesion";
+import { TOPICOS_KAFKA } from "./telemetria";
 
-export function TopicosKafka({ contadores, recientes, nombreProducto }) {
-    const [filtro, setFiltro] = useState("");
-    const { instance, cuenta } = useSesion();
-    const [pago, setPago] = useState({ eventos: [], estado: "Consulta no configurada" });
+const TOPICO_PAGO = "intentos_pago";
+const TOPICO_VENTAS = "snkrlab-ventas-registradas";
+const TOPICOS = [
+    ...Array.from(TOPICOS_KAFKA, ([topico, { productor }]) => ({ topico, productor })),
+    { topico: TOPICO_PAGO, productor: "snkrlab-ms-pago" },
+    { topico: TOPICO_VENTAS, productor: "Órdenes", consumidor: "Reportes" },
+];
+
+const COLUMNAS_WEBSOCKET = [
+    ["Tópico", evento => evento.topico],
+    ["Tipo de evento", evento => evento.tipo],
+    ["Producto", (evento, nombreProducto) => nombreProducto(evento.productoId)],
+];
+const COLUMNAS_PAGO = [["Resultado", evento => evento.resultado]];
+const COLUMNAS_VENTAS = [
+    ["Orden", evento => evento.ordenId],
+    ["Importe", evento => <Precio valor={evento.total} />],
+];
+
+function useEventosConsultados(base, ruta, instance, cuenta) {
+    const [consulta, setConsulta] = useState(null);
     useEffect(() => {
-        if (!API.pago || !cuenta) return;
+        if (!base || !cuenta) return;
+
+        const url = base.replace(/\/$/, "") + ruta;
+        const cuentaId = cuenta.homeAccountId;
         let activo = true;
-        let timer;
-        const leer = async () => {
+        let solicitud;
+        let reintento;
+
+        async function leer() {
+            if (!activo) return;
+            const controlador = new AbortController();
+            solicitud = controlador;
+            const limite = setTimeout(() => controlador.abort(), 5000);
             try {
-                const eventos = await apiFetch(API.pago + "/webpay/antifraude/eventos", {
-                    msalInstance: instance, account: cuenta, signal: AbortSignal.timeout(5000),
+                const eventos = await apiFetch(url, {
+                    msalInstance: instance,
+                    account: cuenta,
+                    signal: controlador.signal,
                 });
                 if (!Array.isArray(eventos)) throw new Error();
-                if (activo) setPago({ eventos, estado: "Consulta periódica activa" });
+                if (activo) setConsulta({ cuentaId, eventos, estado: "Consulta periódica activa" });
             } catch {
-                if (activo) setPago(anterior => ({ ...anterior, estado: "Consulta temporalmente no disponible" }));
+                if (activo) setConsulta(anterior => ({
+                    cuentaId,
+                    eventos: anterior?.cuentaId === cuentaId ? anterior.eventos : [],
+                    estado: "Consulta temporalmente no disponible",
+                }));
             } finally {
-                if (activo) timer = setTimeout(leer, 1500);
+                clearTimeout(limite);
+                if (activo) reintento = setTimeout(leer, 1500);
             }
+        }
+
+        queueMicrotask(leer);
+        return () => {
+            activo = false;
+            solicitud?.abort();
+            clearTimeout(reintento);
         };
-        leer();
-        return () => { activo = false; clearTimeout(timer); };
-    }, [instance, cuenta]);
-    const eventos = filtro ? recientes.filter(evento => evento.topico === filtro) : recientes;
+    }, [base, ruta, instance, cuenta]);
+
+    if (base && cuenta && consulta && consulta.cuentaId === cuenta.homeAccountId) return consulta;
+    return { eventos: [], estado: base && cuenta ? "Consultando…" : "Consulta no configurada" };
+}
+
+export function TopicosKafka({ contadores, recientes, nombreProducto }) {
+    const [filtro, setFiltro] = useState(TOPICOS[0].topico);
+    const { instance, cuenta } = useSesion();
+    const pago = useEventosConsultados(API.pago, "/webpay/antifraude/eventos", instance, cuenta);
+    const ventas = useEventosConsultados(API.reportes, "/ventas/eventos-kafka", instance, cuenta);
+    const consultas = { [TOPICO_PAGO]: pago, [TOPICO_VENTAS]: ventas };
+
+    const consultaSeleccionada = consultas[filtro];
+    const eventos = consultaSeleccionada?.eventos ?? recientes.filter(evento => evento.topico === filtro);
+    const columnas = filtro === TOPICO_VENTAS ? COLUMNAS_VENTAS
+        : filtro === TOPICO_PAGO ? COLUMNAS_PAGO : COLUMNAS_WEBSOCKET;
 
     return (
         <section className="analiticaKafka" aria-labelledby="analiticaTopicosKafka">
             <h2 id="analiticaTopicosKafka">Tópicos Kafka</h2>
             <p>Navegación y carrito · Eventos recibidos por WebSocket en esta sesión</p>
             <div className="analiticaTopicos">
-                {Array.from(TOPICOS_KAFKA, ([topico, { productor }]) => (
-                    <article className="analiticaTopico" key={topico}>
-                        <h3>{topico}</h3>
-                        <p>Productor · {productor}</p>
-                        <p className="analiticaTopicoResumen">
-                            <span><strong>{contadores[topico]}</strong> recibidos</span>
-                            <span>{contadores[topico] > 0 ? "Observado" : "Sin eventos observados"}</span>
-                        </p>
-                    </article>
-                ))}
-                <article className="analiticaTopico">
-                    <h3>intentos_pago</h3>
-                    <p>Productor · snkrlab-ms-pago</p>
-                    <p>{pago.estado} · {pago.eventos.length} eventos recientes procesados</p>
-                </article>
+                {TOPICOS.map(({ topico, productor, consumidor }) => {
+                    const consulta = consultas[topico];
+                    const cantidad = consulta?.eventos.length ?? contadores[topico];
+                    const estado = consulta?.estado ?? (cantidad > 0 ? "Observado" : "Sin eventos observados");
+
+                    return (
+                        <article className="analiticaTopico" key={topico}>
+                            <h3>{topico}</h3>
+                            <p>
+                                Productor · {productor}
+                                {consumidor && <><br />Consumidor · {consumidor}</>}
+                            </p>
+                            <p className="analiticaTopicoResumen">
+                                <span><strong>{cantidad}</strong> {consulta ? "recientes" : "recibidos"}</span>
+                                <span>{consulta ? "HTTP" : "WebSocket"}</span>
+                            </p>
+                            <p className="analiticaTopicoEstado">{estado}</p>
+                        </article>
+                    );
+                })}
             </div>
 
             <div className="analiticaEventosBarra">
@@ -56,56 +116,44 @@ export function TopicosKafka({ contadores, recientes, nombreProducto }) {
                 <label>
                     Filtrar por tópico
                     <select value={filtro} onChange={evento => setFiltro(evento.target.value)}>
-                        <option value="">Todos los tópicos</option>
-                        {Array.from(TOPICOS_KAFKA.keys(), topico => <option key={topico}>{topico}</option>)}
-                        <option value="intentos_pago">intentos_pago</option>
+                        {TOPICOS.map(({ topico }) => <option key={topico} value={topico}>{topico}</option>)}
                     </select>
                 </label>
             </div>
 
-            {(!filtro || filtro === "intentos_pago") && (
-                <div className="reportesTablaContenedor">
-                    <table className="reportesTabla" aria-label="Intentos de pago por consulta periódica">
-                        <thead><tr><th>Fecha de procesamiento</th><th>Resultado</th><th>Partición</th><th>Offset</th></tr></thead>
-                        <tbody>{pago.eventos.map(e => (
-                            <tr key={e.particion + ":" + e.offset}>
-                                <td><time dateTime={e.fecha}>{new Date(e.fecha).toLocaleString("es-CL")}</time></td>
-                                <td>{e.resultado}</td><td>{e.particion}</td><td>{e.offset}</td>
-                            </tr>
-                        ))}</tbody>
-                    </table>
-                </div>
-            )}
-            {filtro !== "intentos_pago" && (eventos.length === 0 ? (
-                <p>{filtro ? "Sin eventos recientes para este tópico." : "Sin eventos recientes."}</p>
-            ) : (
-                <div className="reportesTablaContenedor" role="region" aria-labelledby="analiticaEventosKafka" tabIndex={0}>
-                    <table className="reportesTabla analiticaEventosTabla" aria-labelledby="analiticaEventosKafka">
-                        <thead>
-                            <tr>
-                                <th scope="col">Fecha y hora</th>
-                                <th scope="col">Tópico</th>
-                                <th scope="col">Tipo de evento</th>
-                                <th scope="col">Producto</th>
-                                <th scope="col">Partición</th>
-                                <th scope="col">Offset</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {eventos.map(evento => (
-                                <tr key={evento.eventoId}>
-                                    <td><time dateTime={evento.fecha}>{new Date(evento.fecha).toLocaleString("es-CL")}</time></td>
-                                    <td>{evento.topico}</td>
-                                    <td>{evento.tipo}</td>
-                                    <td>{nombreProducto(evento.productoId)}</td>
+            <div className="reportesTablaContenedor" role="region" aria-labelledby="analiticaEventosKafka" tabIndex={0}>
+                <table className="reportesTabla analiticaEventosTabla" aria-label={`Eventos recientes de ${filtro}`}>
+                    <thead>
+                        <tr>
+                            <th scope="col">{consultaSeleccionada ? "Fecha de procesamiento" : "Fecha y hora"}</th>
+                            {columnas.map(([titulo]) => <th key={titulo} scope="col">{titulo}</th>)}
+                            <th scope="col">Partición</th>
+                            <th scope="col">Offset</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {eventos.length === 0 && (
+                            <tr><td colSpan={columnas.length + 3}>Sin eventos recientes para este tópico.</td></tr>
+                        )}
+                        {eventos.map(evento => {
+                            const fecha = filtro === TOPICO_VENTAS ? evento.fechaProcesamiento : evento.fecha;
+                            const instante = instanteUtc(fecha);
+                            return (
+                                <tr key={evento.eventoId ?? `${filtro}:${evento.particion}:${evento.offset}`}>
+                                    <td>
+                                        <time dateTime={fecha}>
+                                            {instante?.toLocaleString("es-CL", { timeZone: "America/Santiago" }) ?? "—"}
+                                        </time>
+                                    </td>
+                                    {columnas.map(([titulo, valor]) => <td key={titulo}>{valor(evento, nombreProducto)}</td>)}
                                     <td>{evento.particion}</td>
                                     <td>{evento.offset}</td>
                                 </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                </div>
-            ))}
+                            );
+                        })}
+                    </tbody>
+                </table>
+            </div>
         </section>
     );
 }

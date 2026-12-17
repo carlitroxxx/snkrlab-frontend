@@ -70,7 +70,7 @@ function evento(offset, incremento, productoId = 42, particion = 0) {
     return { eventoId: `${topico}:${particion}:${offset}`, incremento, productoId, fecha: "2026-11-27T12:00:00Z" };
 }
 
-function entorno(t, { esperarPerfil, Contenido = App, catalogo = [], eventosPago = [] } = {}) {
+function entorno(t, { esperarPerfil, Contenido = App, catalogo = [], eventosPago = [], eventosVentas = [] } = {}) {
     sessionStorage.clear();
     const contenedor = document.body.appendChild(document.createElement("div"));
     const sockets = [], conexionesPedidas = [];
@@ -104,6 +104,7 @@ function entorno(t, { esperarPerfil, Contenido = App, catalogo = [], eventosPago
     t.mock.method(globalThis, "fetch", async (url, opciones) => {
         const { pathname } = new URL(url);
         if (pathname === "/pago/webpay/antifraude/eventos") return Response.json(eventosPago);
+        if (pathname === "/reportes/ventas/eventos-kafka") return Response.json(eventosVentas);
         if (pathname === "/auth/perfil") {
             await esperarPerfil;
             const esCliente = opciones.headers.Authorization.endsWith(":" + cliente.homeAccountId);
@@ -184,8 +185,15 @@ function contadoresKafka(contenedor) {
 }
 
 function filasKafka(contenedor) {
-    return [...contenedor.querySelectorAll(".analiticaEventosTabla tbody tr")]
+    const tablas = contenedor.querySelectorAll(".analiticaKafka table");
+    assert.equal(tablas.length, 1);
+    return [...tablas[0].tBodies[0].rows]
+        .filter(fila => fila.cells.length > 1)
         .map(fila => [...fila.cells].map(celda => celda.textContent));
+}
+
+function fechaKafka(valor) {
+    return new Date(valor).toLocaleString("es-CL", { timeZone: "America/Santiago" });
 }
 
 test("abre WebSocket al confirmar el rol de administrador desde el Catálogo", async t => {
@@ -217,8 +225,8 @@ test("recibe eventos Kafka en otras rutas y conserva las métricas al volver a A
     const filas = [...e.contenedor.querySelectorAll(".analitica > .reportesTablaContenedor tbody tr")];
     assert.deepEqual(filas.map(fila => [...fila.cells].map(celda => celda.textContent)),
         [["1", "Producto #42", "2"], ["2", "Producto #7", "1"]]);
-    assert.deepEqual(contadoresKafka(e.contenedor), [3, 2]);
-    assert.deepEqual(filasKafka(e.contenedor).map(fila => fila[5]), ["5", "4", "3", "2", "1"]);
+    assert.deepEqual(contadoresKafka(e.contenedor), [3, 2, 0, 0]);
+    assert.deepEqual(filasKafka(e.contenedor).map(fila => fila[5]), ["4", "3", "1"]);
     assert.equal(guardada().inicio, inicio);
     assert.ok(e.contenedor.textContent.includes(new Date(inicio).toLocaleString("es-CL")));
     await e.navegar("/");
@@ -226,20 +234,45 @@ test("recibe eventos Kafka en otras rutas y conserva las métricas al volver a A
     assert.equal(e.sockets.length, 1);
     assert.ok(!socket.cerrado);
     assert.deepEqual(indicadores(e.contenedor), ["3", "1"]);
-    assert.deepEqual(contadoresKafka(e.contenedor), [3, 2]);
-    assert.equal(filasKafka(e.contenedor).length, 5);
+    assert.deepEqual(contadoresKafka(e.contenedor), [3, 2, 0, 0]);
+    assert.equal(filasKafka(e.contenedor).length, 3);
 });
 
-test("intentos_pago se consulta por HTTP y conserva el WebSocket para navegación", async t => {
-    const e = entorno(t, { eventosPago: [{ fecha: "2026-12-16T12:00:00Z", resultado: "BLOQUEADO",
-        particion: 2, offset: "9007199254740993", usuario: "privado-no-renderizar" }] });
+test("consulta Pago y Reportes por separado sin interrumpir el WebSocket", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const topicoVentas = "snkrlab-ventas-registradas";
+    const pago = { fecha: "2026-12-16T12:00:00Z", resultado: "BLOQUEADO",
+        particion: 2, offset: "9007199254740993", usuario: "privado-no-renderizar" };
+    const venta = { fechaProcesamiento: "2026-07-15T03:38:01Z", ordenId: "9007199254740995", total: 4500,
+        topico: topicoVentas, particion: 3, offset: "9007199254740994" };
+    const eventosVentas = [venta];
+    const e = entorno(t, { eventosPago: [pago], eventosVentas });
     await e.montar("/analitica", administrador);
+    assert.deepEqual(contadoresKafka(e.contenedor), [0, 0, 1, 1]);
+    const tarjetas = e.contenedor.querySelectorAll(".analiticaTopico");
+    assert.match(tarjetas[2].textContent, /HTTP/);
+    assert.match(tarjetas[3].textContent, /Productor · Órdenes.*Consumidor · Reportes.*HTTP/);
+
     await e.filtrarTopico("intentos_pago");
-    const tabla = e.contenedor.querySelector('[aria-label="Intentos de pago por consulta periódica"]');
-    assert.match(tabla.textContent, /BLOQUEADO.*9007199254740993/);
-    assert.doesNotMatch(tabla.textContent, /privado-no-renderizar/);
+    assert.deepEqual(filasKafka(e.contenedor), [[fechaKafka(pago.fecha), "BLOQUEADO", "2", pago.offset]]);
+    assert.doesNotMatch(e.contenedor.textContent, /privado-no-renderizar/);
+
+    eventosVentas.unshift({ ...venta, ordenId: "14", offset: "21" });
+    await act(async () => t.mock.timers.tick(1500));
+    assert.deepEqual(contadoresKafka(e.contenedor), [0, 0, 1, 2]);
+    assert.equal(filasKafka(e.contenedor).length, 1);
+
+    await e.filtrarTopico(topicoVentas);
+    const tabla = e.contenedor.querySelector(".analiticaKafka table");
+    assert.deepEqual([...tabla.querySelectorAll("th")].map(celda => celda.textContent),
+        ["Fecha de procesamiento", "Orden", "Importe", "Partición", "Offset"]);
+    assert.deepEqual(filasKafka(e.contenedor).at(-1),
+        [fechaKafka(venta.fechaProcesamiento), venta.ordenId, "$4.500", "3", venta.offset]);
+
     assert.equal(e.sockets.length, 1);
-    assert.deepEqual(contadoresKafka(e.contenedor), [0, 0]);
+    await act(async () => e.sockets[0].enviar(evento(1, 1)));
+    assert.deepEqual(contadoresKafka(e.contenedor), [1, 0, 1, 2]);
+    assert.equal(filasKafka(e.contenedor).length, 2);
 });
 
 test("distingue los tópicos configurados y filtra la tabla mientras llegan nuevos eventos", async t => {
@@ -248,7 +281,11 @@ test("distingue los tópicos configurados y filtra la tabla mientras llegan nuev
     const [navegacion, carrito] = e.contenedor.querySelectorAll(".analiticaTopico");
     assert.match(navegacion.textContent, /snkrlab-navegacion.*snkrlab-ms-productos.*Sin eventos observados/);
     assert.match(carrito.textContent, /snkrlab-carrito-eventos.*snkrlab-ms-carrito.*Sin eventos observados/);
-    assert.deepEqual(contadoresKafka(e.contenedor), [0, 0]);
+    const selector = e.contenedor.querySelector(".analiticaEventosBarra select");
+    assert.deepEqual([...selector.options].map(opcion => opcion.value),
+        ["snkrlab-navegacion", "snkrlab-carrito-eventos", "intentos_pago", "snkrlab-ventas-registradas"]);
+    assert.equal(selector.value, "snkrlab-navegacion");
+    assert.deepEqual(contadoresKafka(e.contenedor), [0, 0, 0, 0]);
     assert.deepEqual(filasKafka(e.contenedor), []);
 
     const [socket] = e.sockets;
@@ -259,11 +296,8 @@ test("distingue los tópicos configurados y filtra la tabla mientras llegan nuev
         socket.abrir();
         socket.enviar(visto, agregado, eliminado);
     });
-    const fecha = new Date(eliminado.fecha).toLocaleString("es-CL");
     assert.deepEqual(filasKafka(e.contenedor), [
-        [fecha, "snkrlab-carrito-eventos", "PRODUCTO_ELIMINADO_CARRITO", "Producto #7", "2", "9007199254740993"],
-        [fecha, "snkrlab-carrito-eventos", "PRODUCTO_AGREGADO_CARRITO", "Zapatilla de prueba", "2", "7"],
-        [fecha, "snkrlab-navegacion", "PRODUCTO_VISTO", "Zapatilla de prueba", "0", "1"],
+        [fechaKafka(visto.fecha), "snkrlab-navegacion", "PRODUCTO_VISTO", "Zapatilla de prueba", "0", "1"],
     ]);
     assert.ok(!navegacion.textContent.includes("Sin eventos observados"));
     assert.ok(!carrito.textContent.includes("Sin eventos observados"));
@@ -273,17 +307,20 @@ test("distingue los tópicos configurados y filtra la tabla mientras llegan nuev
     });
 
     await e.filtrarTopico("snkrlab-carrito-eventos");
-    assert.deepEqual(filasKafka(e.contenedor).map(fila => fila[5]), ["9007199254740993", "7"]);
+    assert.deepEqual(filasKafka(e.contenedor), [
+        [fechaKafka(eliminado.fecha), "snkrlab-carrito-eventos", "PRODUCTO_ELIMINADO_CARRITO", "Producto #7", "2", "9007199254740993"],
+        [fechaKafka(agregado.fecha), "snkrlab-carrito-eventos", "PRODUCTO_AGREGADO_CARRITO", "Zapatilla de prueba", "2", "7"],
+    ]);
     const tardio = { ...evento(2, 1), fecha: "2026-11-26T12:00:00Z" };
     await act(async () => socket.enviar(tardio));
     assert.equal(filasKafka(e.contenedor).length, 2);
-    assert.deepEqual(contadoresKafka(e.contenedor), [2, 2]);
+    assert.deepEqual(contadoresKafka(e.contenedor), [2, 2, 0, 0]);
 
     await e.filtrarTopico("snkrlab-navegacion");
     assert.deepEqual(filasKafka(e.contenedor).map(fila => fila[5]), ["2", "1"]);
-    assert.equal(filasKafka(e.contenedor)[0][0], new Date(tardio.fecha).toLocaleString("es-CL"));
-    await e.filtrarTopico("");
-    assert.equal(filasKafka(e.contenedor).length, 4);
+    assert.equal(filasKafka(e.contenedor)[0][0], fechaKafka(tardio.fecha));
+    await e.filtrarTopico("snkrlab-ventas-registradas");
+    assert.deepEqual(filasKafka(e.contenedor), []);
 });
 
 test("restaura la medición de la misma sesión al recargar y deduplica los eventos previos", async t => {
@@ -305,7 +342,7 @@ test("restaura la medición de la misma sesión al recargar y deduplica los even
     await e.autenticar(administrador);
     assert.equal(e.sockets.length, 2);
     assert.deepEqual(indicadores(e.contenedor), ["1", "1"]);
-    assert.deepEqual(contadoresKafka(e.contenedor), [1, 1]);
+    assert.deepEqual(contadoresKafka(e.contenedor), [1, 1, 0, 0]);
     assert.deepEqual(filasKafka(e.contenedor), filasAntes);
     assert.equal(guardada().inicio, antes.inicio);
     assert.equal(guardada().metricas.ultima, antes.metricas.ultima);
@@ -314,8 +351,8 @@ test("restaura la medición de la misma sesión al recargar y deduplica los even
         e.sockets[1].enviar(evento(1, 1), evento(2, 3), evento(3, 1));
     });
     assert.deepEqual(indicadores(e.contenedor), ["2", "1"]);
-    assert.deepEqual(contadoresKafka(e.contenedor), [2, 1]);
-    assert.deepEqual(filasKafka(e.contenedor).map(fila => fila[5]), ["3", "2", "1"]);
+    assert.deepEqual(contadoresKafka(e.contenedor), [2, 1, 0, 0]);
+    assert.deepEqual(filasKafka(e.contenedor).map(fila => fila[5]), ["3", "1"]);
     assert.deepEqual(guardada().metricas.vistos, ["snkrlab-navegacion:0:1", "snkrlab-carrito-eventos:0:2", "snkrlab-navegacion:0:3"]);
 });
 
@@ -336,7 +373,7 @@ test("migra una sesión v1.28.0 mediante los IDs y no crea detalles para registr
     }));
     await e.montar("/analitica", administrador);
     assert.deepEqual(indicadores(e.contenedor), ["1", "1"]);
-    assert.deepEqual(contadoresKafka(e.contenedor), [1, 2]);
+    assert.deepEqual(contadoresKafka(e.contenedor), [1, 2, 0, 0]);
     assert.deepEqual(filasKafka(e.contenedor), []);
     assert.equal(guardada().inicio, inicio);
     assert.equal(guardada().metricas.ultima, ultima);
@@ -348,7 +385,7 @@ test("migra una sesión v1.28.0 mediante los IDs y no crea detalles para registr
         socket.enviar(...anteriores, evento(4, 1));
     });
     assert.deepEqual(indicadores(e.contenedor), ["2", "1"]);
-    assert.deepEqual(contadoresKafka(e.contenedor), [2, 2]);
+    assert.deepEqual(contadoresKafka(e.contenedor), [2, 2, 0, 0]);
     assert.deepEqual(filasKafka(e.contenedor).map(fila => fila[5]), ["4"]);
 });
 
@@ -364,9 +401,10 @@ test("conserva 50 filas recientes y deduplica eventos anteriores al historial in
     });
 
     const offsets = Array.from({ length: 50 }, (_, indice) => String(54 - indice));
+    await e.filtrarTopico("snkrlab-carrito-eventos");
     assert.deepEqual(filasKafka(e.contenedor).map(fila => fila[5]), offsets);
     assert.equal(guardada().metricas.eventosRecientes.length, 50);
-    assert.deepEqual(contadoresKafka(e.contenedor), [1, 55]);
+    assert.deepEqual(contadoresKafka(e.contenedor), [1, 55, 0, 0]);
     await e.filtrarTopico("snkrlab-navegacion");
     assert.deepEqual(filasKafka(e.contenedor), []);
     assert.match(e.contenedor.textContent, /Sin eventos recientes para este tópico/);
@@ -378,8 +416,9 @@ test("conserva 50 filas recientes y deduplica eventos anteriores al historial in
         reconexion.abrir();
         reconexion.enviar(visto, agregados[0]);
     });
+    await e.filtrarTopico("snkrlab-carrito-eventos");
     assert.deepEqual(filasKafka(e.contenedor).map(fila => fila[5]), offsets);
-    assert.deepEqual(contadoresKafka(e.contenedor), [1, 55]);
+    assert.deepEqual(contadoresKafka(e.contenedor), [1, 55, 0, 0]);
     assert.deepEqual(indicadores(e.contenedor), ["1", "55"]);
 });
 
@@ -402,8 +441,8 @@ test("reconecta sin solapar sockets y conserva la medición sin inventar eventos
     assert.deepEqual(indicadores(e.contenedor), ["1", "0"]);
     await act(async () => reconexion.enviar(evento(1, 1), evento(2, 3)));
     assert.deepEqual(indicadores(e.contenedor), ["1", "1"]);
-    assert.deepEqual(contadoresKafka(e.contenedor), [1, 1]);
-    assert.deepEqual(filasKafka(e.contenedor).map(fila => fila[5]), ["2", "1"]);
+    assert.deepEqual(contadoresKafka(e.contenedor), [1, 1, 0, 0]);
+    assert.deepEqual(filasKafka(e.contenedor).map(fila => fila[5]), ["1"]);
 });
 
 test("cierra y borra la medición al comenzar el logout aunque MSAL aún muestre la cuenta", async t => {
@@ -411,17 +450,17 @@ test("cierra y borra la medición al comenzar el logout aunque MSAL aún muestre
     await e.montar("/analitica", administrador);
     const [socket] = e.sockets;
     await act(async () => { socket.abrir(); socket.enviar(evento(1, 1), evento(2, 3)); });
-    assert.deepEqual(contadoresKafka(e.contenedor), [1, 1]);
+    assert.deepEqual(contadoresKafka(e.contenedor), [1, 1, 0, 0]);
     await e.cerrarSesion();
     assert.ok(socket.cerrado);
-    assert.deepEqual(filasKafka(e.contenedor), []);
+    assert.equal(e.contenedor.querySelector(".analiticaKafka table"), null);
     assert.equal(guardada(), null);
     await e.autenticar(null);
     await e.autenticar(administrador);
     assert.equal(e.sockets.length, 2);
     assert.equal(guardada().metricas.visitas, 0);
     assert.deepEqual(guardada().metricas.eventosRecientes, []);
-    assert.deepEqual(contadoresKafka(e.contenedor), [0, 0]);
+    assert.deepEqual(contadoresKafka(e.contenedor), [0, 0, 0, 0]);
 });
 
 test("cambiar de administrador descarta los datos de la cuenta anterior", async t => {
@@ -434,11 +473,11 @@ test("cambiar de administrador descarta los datos de la cuenta anterior", async 
     assert.ok(!e.sockets[1].solapado);
     assert.equal(guardada().cuentaId, otroAdministrador.homeAccountId);
     assert.deepEqual(indicadores(e.contenedor), ["0", "0"]);
-    assert.deepEqual(contadoresKafka(e.contenedor), [0, 0]);
+    assert.deepEqual(contadoresKafka(e.contenedor), [0, 0, 0, 0]);
     assert.deepEqual(filasKafka(e.contenedor), []);
     await act(async () => { e.sockets[1].abrir(); e.sockets[1].enviar(evento(1, 1)); });
     assert.deepEqual(indicadores(e.contenedor), ["1", "0"]);
-    assert.deepEqual(contadoresKafka(e.contenedor), [1, 0]);
+    assert.deepEqual(contadoresKafka(e.contenedor), [1, 0, 0, 0]);
 });
 
 test("no conecta para anónimos ni clientes y cierra al pasar de administrador a cliente", async t => {
